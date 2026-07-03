@@ -9,6 +9,7 @@ const FORM_LABELS = [
 ];
 
 const MANUAL_FORMS = ["Daily Job Notes", "Daily Job Photos"];
+const MAX_DAYS = 5;
 
 function getMonday(dateStr) {
   const d = new Date(dateStr + "T12:00:00Z");
@@ -18,10 +19,10 @@ function getMonday(dateStr) {
   return d.toISOString().split("T")[0];
 }
 
-function getWeekDates(mondayStr, isFourDay) {
+function getWeekSpan(mondayStr) {
+  // Mon - Sun, 7 days, so any day (including a Saturday) can be picked
   const days = [];
-  const count = isFourDay ? 4 : 5;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < 7; i++) {
     const d = new Date(mondayStr + "T12:00:00Z");
     d.setUTCDate(d.getUTCDate() + i);
     days.push(d.toISOString().split("T")[0]);
@@ -34,16 +35,20 @@ function formatDayLabel(dateStr) {
   return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-function formatWeekLabel(days) {
-  const first = new Date(days[0] + "T12:00:00Z");
-  const last = new Date(days[days.length - 1] + "T12:00:00Z");
+function formatSelectedLabel(dates) {
+  if (dates.length === 0) return "";
+  const sorted = [...dates].sort();
+  const first = new Date(sorted[0] + "T12:00:00Z");
+  const last = new Date(sorted[sorted.length - 1] + "T12:00:00Z");
   const opts = { month: "short", day: "numeric", timeZone: "UTC" };
+  if (sorted.length === 1) return `${first.toLocaleDateString("en-US", opts)}, ${first.getUTCFullYear()}`;
   return `${first.toLocaleDateString("en-US", opts)} – ${last.toLocaleDateString("en-US", opts)}, ${first.getUTCFullYear()}`;
 }
 
 export default function Home() {
   const [foreman, setForeman] = useState("");
   const [weekStart, setWeekStart] = useState("");
+  const [selectedDates, setSelectedDates] = useState([]);
   const [step, setStep] = useState("setup");
   const [fetchedData, setFetchedData] = useState(null);
   const [manualCounts, setManualCounts] = useState({});
@@ -54,19 +59,52 @@ export default function Home() {
   const isFourDay = manualFourDay !== null ? manualFourDay : FOUR_DAY_FOREMEN.includes(foreman);
   const showScheduleToggle = !FOUR_DAY_FOREMEN.includes(foreman) && foreman !== "";
   const monday = weekStart ? getMonday(weekStart) : null;
-  const weekDates = monday ? getWeekDates(monday, isFourDay) : [];
-  const dayLabels = weekDates.map(formatDayLabel);
-  const weekLabel = weekDates.length ? formatWeekLabel(weekDates) : "";
+  const weekSpan = monday ? getWeekSpan(monday) : [];
+
+  const sortedSelected = [...selectedDates].sort();
+  const dayLabels = sortedSelected.map(formatDayLabel);
+  const weekLabel = sortedSelected.length ? formatSelectedLabel(sortedSelected) : "";
+
+  function applyDefaultDays(mondayStr, fourDay) {
+    const span = getWeekSpan(mondayStr);
+    const count = fourDay ? 4 : 5;
+    setSelectedDates(span.slice(0, count));
+  }
+
+  function handleWeekStartChange(dateStr) {
+    setWeekStart(dateStr);
+    if (dateStr) {
+      const m = getMonday(dateStr);
+      applyDefaultDays(m, isFourDay);
+    } else {
+      setSelectedDates([]);
+    }
+  }
+
+  function toggleDay(date, checked) {
+    setSelectedDates(prev => {
+      if (checked) {
+        if (prev.includes(date)) return prev;
+        if (prev.length >= MAX_DAYS) {
+          setError(`You can only select up to ${MAX_DAYS} days.`);
+          return prev;
+        }
+        setError(null);
+        return [...prev, date];
+      } else {
+        return prev.filter(d => d !== date);
+      }
+    });
+  }
 
   async function handleFetch() {
     setError(null);
     setStep("fetching");
     try {
-      const endDate = weekDates[weekDates.length - 1];
       const res = await fetch("/api/scorecard-data", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ foreman, startDate: monday, endDate, workingDays: weekDates.length }),
+        body: JSON.stringify({ foreman, dates: sortedSelected }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Fetch failed");
@@ -74,10 +112,10 @@ export default function Home() {
 
       const mc = {};
       const md = {};
-      for (const label of ["Daily Job Notes", "Daily Job Photos"]) {
+      for (const label of MANUAL_FORMS) {
         mc[label] = "";
         md[label] = {};
-        for (const d of weekDates) md[label][d] = false;
+        for (const d of sortedSelected) md[label][d] = false;
       }
       setManualCounts(mc);
       setManualDaily(md);
@@ -104,9 +142,9 @@ export default function Home() {
         });
       }
 
-      for (const label of ["Daily Job Notes", "Daily Job Photos"]) {
+      for (const label of MANUAL_FORMS) {
         const submitted = parseInt(manualCounts[label]) || 0;
-        allForms.push({ label, submitted, possible: weekDates.length, error: null });
+        allForms.push({ label, submitted, possible: sortedSelected.length, error: null });
       }
 
       const dailyBreakdown = [];
@@ -114,13 +152,13 @@ export default function Home() {
         const d = fetchedData.results[label];
         dailyBreakdown.push({
           label,
-          days: weekDates.map(date => (d.dailyCounts[date] || 0) > 0),
+          days: sortedSelected.map(date => (d.dailyCounts[date] || 0) > 0),
         });
       }
-      for (const label of ["Daily Job Notes", "Daily Job Photos"]) {
+      for (const label of MANUAL_FORMS) {
         dailyBreakdown.push({
           label,
-          days: weekDates.map(date => manualDaily[label]?.[date] || false),
+          days: sortedSelected.map(date => manualDaily[label]?.[date] || false),
         });
       }
 
@@ -130,22 +168,22 @@ export default function Home() {
         const idx = FORM_LABELS.indexOf(label);
         if (idx !== -1) {
           const d = fetchedData.results[label];
-          weekDates.forEach((date, i) => {
+          sortedSelected.forEach((date, i) => {
             if ((d.dailyCounts[date] || 0) === 0) missing.push(dayLabels[i]);
           });
         } else {
-          weekDates.forEach((date, i) => {
+          sortedSelected.forEach((date, i) => {
             if (!manualDaily[label]?.[date]) missing.push(dayLabels[i]);
           });
         }
         if (missing.length > 0 && missing.length < possible) {
           flags.push({ form: label, note: `Missing: ${missing.join(", ")}` });
         } else if (submitted === 0) {
-          flags.push({ form: label, note: "No submissions this week." });
+          flags.push({ form: label, note: "No submissions in selected days." });
         }
       }
 
-      const scheduleLabel = isFourDay ? "4-day Schedule (Mon – Thu)" : "5-day Schedule (Mon – Fri)";
+      const scheduleLabel = `${sortedSelected.length} day${sortedSelected.length === 1 ? "" : "s"} selected`;
 
       const res = await fetch("/api/generate-pdf", {
         method: "POST",
@@ -154,7 +192,7 @@ export default function Home() {
           foreman,
           scheduleLabel,
           weekLabel,
-          workingDays: weekDates.length,
+          workingDays: sortedSelected.length,
           forms: allForms,
           dailyBreakdown,
           flags,
@@ -184,6 +222,7 @@ export default function Home() {
   function resetForm() {
     setForeman("");
     setWeekStart("");
+    setSelectedDates([]);
     setStep("setup");
     setFetchedData(null);
     setManualCounts({});
@@ -210,32 +249,79 @@ export default function Home() {
             <h2 style={{ margin: "0 0 24px", color: "#2D5016", fontSize: 18 }}>Generate Scorecard</h2>
 
             <label style={labelStyle}>Foreman</label>
-            <select value={foreman} onChange={e => { setForeman(e.target.value); setManualFourDay(null); }} style={selectStyle}>
+            <select
+              value={foreman}
+              onChange={e => {
+                setForeman(e.target.value);
+                setManualFourDay(null);
+                if (monday) applyDefaultDays(monday, FOUR_DAY_FOREMEN.includes(e.target.value));
+              }}
+              style={selectStyle}
+            >
               <option value="">— Select foreman —</option>
               {FOREMEN.map(f => <option key={f} value={f}>{f}</option>)}
             </select>
 
             {showScheduleToggle && (
               <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: "#2D5016" }}>Schedule this week:</span>
-                <button onClick={() => setManualFourDay(false)} style={{ ...scheduleBtn, background: !isFourDay ? "#2D5016" : "white", color: !isFourDay ? "white" : "#2D5016" }}>5-day (Mon–Fri)</button>
-                <button onClick={() => setManualFourDay(true)} style={{ ...scheduleBtn, background: isFourDay ? "#2D5016" : "white", color: isFourDay ? "white" : "#2D5016" }}>4-day (Mon–Thu)</button>
+                <span style={{ fontSize: 13, fontWeight: 600, color: "#2D5016" }}>Default schedule:</span>
+                <button
+                  onClick={() => { setManualFourDay(false); if (monday) applyDefaultDays(monday, false); }}
+                  style={{ ...scheduleBtn, background: !isFourDay ? "#2D5016" : "white", color: !isFourDay ? "white" : "#2D5016" }}
+                >5-day (Mon–Fri)</button>
+                <button
+                  onClick={() => { setManualFourDay(true); if (monday) applyDefaultDays(monday, true); }}
+                  style={{ ...scheduleBtn, background: isFourDay ? "#2D5016" : "white", color: isFourDay ? "white" : "#2D5016" }}
+                >4-day (Mon–Thu)</button>
               </div>
             )}
 
-            <label style={{ ...labelStyle, marginTop: 20 }}>Week Starting (pick any day in the week)</label>
+            <label style={{ ...labelStyle, marginTop: 20 }}>Pick any day in the week to cover</label>
             <input
               type="date"
               value={weekStart}
-              onChange={e => setWeekStart(e.target.value)}
+              onChange={e => handleWeekStartChange(e.target.value)}
               style={inputStyle}
             />
 
-            {weekDates.length > 0 && (
+            {weekSpan.length > 0 && (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: "#2D5016", marginBottom: 8 }}>
+                  Select the days to include (max {MAX_DAYS}) — {selectedDates.length}/{MAX_DAYS} selected
+                </div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  {weekSpan.map(date => {
+                    const checked = selectedDates.includes(date);
+                    const disableUnchecked = !checked && selectedDates.length >= MAX_DAYS;
+                    return (
+                      <label
+                        key={date}
+                        style={{
+                          display: "flex", alignItems: "center", gap: 6, fontSize: 13,
+                          padding: "8px 12px", borderRadius: 6,
+                          border: `1px solid ${checked ? "#2D5016" : "#ddd"}`,
+                          background: checked ? "#eaf3e1" : "white",
+                          color: disableUnchecked ? "#bbb" : "#2D5016",
+                          cursor: disableUnchecked ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={disableUnchecked}
+                          onChange={e => toggleDay(date, e.target.checked)}
+                        />
+                        {formatDayLabel(date)}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {weekLabel && (
               <div style={{ marginTop: 12, padding: "10px 14px", background: "#f2f7ee", borderRadius: 6, fontSize: 13, color: "#3A6620" }}>
-                <strong>Week:</strong> {weekLabel} &nbsp;|&nbsp;
-                <strong>Days:</strong> {dayLabels.join(", ")} &nbsp;|&nbsp;
-                <strong>Schedule:</strong> {isFourDay ? "4-day (Mon–Thu)" : "5-day (Mon–Fri)"}
+                <strong>Covering:</strong> {dayLabels.join(", ")}
               </div>
             )}
 
@@ -243,8 +329,8 @@ export default function Home() {
 
             <button
               onClick={handleFetch}
-              disabled={!foreman || !weekStart}
-              style={{ ...btnStyle, marginTop: 28, opacity: (!foreman || !weekStart) ? 0.5 : 1 }}
+              disabled={!foreman || selectedDates.length === 0}
+              style={{ ...btnStyle, marginTop: 28, opacity: (!foreman || selectedDates.length === 0) ? 0.5 : 1 }}
             >
               Pull JotForm Data →
             </button>
@@ -265,6 +351,7 @@ export default function Home() {
             <p style={{ margin: "0 0 24px", color: "#666", fontSize: 13 }}>{foreman} · {weekLabel}</p>
 
             <h3 style={subheadStyle}>Auto-Pulled from JotForm</h3>
+            <p style={{ fontSize: 11, color: "#888", margin: "-6px 0 12px" }}>Capped at 1 submission per form per day</p>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginBottom: 24 }}>
               <thead>
                 <tr style={{ background: "#2D5016", color: "white" }}>
@@ -279,7 +366,7 @@ export default function Home() {
                   return (
                     <tr key={label} style={{ background: i % 2 === 0 ? "#f2f7ee" : "white" }}>
                       <td style={tdStyle}>{label}{d.error ? " ⚠️" : ""}</td>
-                      {weekDates.map(date => (
+                      {sortedSelected.map(date => (
                         <td key={date} style={{ ...tdStyle, textAlign: "center" }}>
                           {d.error ? "—" : ((d.dailyCounts[date] || 0) > 0 ? "✓" : "✗")}
                         </td>
@@ -296,11 +383,11 @@ export default function Home() {
             <h3 style={subheadStyle}>Enter Manually</h3>
             <p style={{ fontSize: 12, color: "#888", margin: "0 0 12px" }}>Check each day the form was submitted</p>
 
-            {["Daily Job Notes", "Daily Job Photos"].map(label => (
+            {MANUAL_FORMS.map(label => (
               <div key={label} style={{ marginBottom: 20, padding: "14px 16px", background: "#f9fdf7", borderRadius: 8, border: "1px solid #d8ebc8" }}>
                 <div style={{ fontWeight: 600, fontSize: 13, color: "#2D5016", marginBottom: 10 }}>{label}</div>
                 <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-                  {weekDates.map((date, i) => (
+                  {sortedSelected.map((date, i) => (
                     <label key={date} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
                       <input
                         type="checkbox"
@@ -320,7 +407,7 @@ export default function Home() {
                   ))}
                 </div>
                 <div style={{ fontSize: 11, color: "#888", marginTop: 8 }}>
-                  Total: {Object.values(manualDaily[label] || {}).filter(Boolean).length}/{weekDates.length}
+                  Total: {Object.values(manualDaily[label] || {}).filter(Boolean).length}/{sortedSelected.length}
                 </div>
               </div>
             ))}
